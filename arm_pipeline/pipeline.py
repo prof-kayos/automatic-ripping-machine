@@ -253,13 +253,17 @@ class Pipeline:
             log.exception("library spelling check failed")
         return identity
 
-    def _plan_and_run(self, fp: str, disc, identity_override) -> str:
+    def _plan_and_run(self, fp: str, disc, identity_override, force_replace: bool = False) -> str:
         try:
             identity = self._identity(disc, identity_override)
             if identity and not identity_override:
                 identity = self._prefer_library_spelling(identity, disc)
             lib = library.build_library(self.cfg, identity.title, identity.year) if identity else {}
             plan = decision.decide(disc, identity, lib, auto_replace=self.cfg.auto_replace)
+            if force_replace and _replaceable(plan.action, plan.existing_file, plan.title_index):
+                # the owner answered the replace question; the swap itself still waits for their approval
+                plan.reasons.append("owner chose to rip and replace despite this")
+                plan.action, plan.needs_approval = decision.RIP_REPLACE, True
         except Exception as e:                                         # noqa: BLE001
             self._finish(fp, "failed", f":x: ARM failed at planning: {e}", eject=False)
             return "failed"
@@ -284,9 +288,18 @@ class Pipeline:
         if plan.action in (decision.ASK, decision.ASK_IDENTITY):
             self.ledger.set_state(fp, "awaiting_identity", why)
             ident_cmd = cli("identify", fp, '"Title (Year)"')      # built outside the f-string: Python 3.10 (the CT) forbids a backslash inside {}
-            self.slack.post(f":question: ARM needs a human for *{disc.name or fp}*: {why}. The disc stays in the drive. "
-                            f"Answer with `{ident_cmd}` "
-                            f"or skip it with `{cli('skip', fp)}`.", needs_action=True)
+            if plan.action == decision.ASK:     # not an identity question: say what the real choices are
+                if _replaceable(plan.action, plan.existing_file, plan.title_index):
+                    how = (f"Press *Rip and replace* on the dashboard (or `{cli('replace-anyway', fp)}`); it will still ask for "
+                           f"approval before swapping. Or skip it: `{cli('skip', fp)}`.")
+                else:
+                    how = f"Sort out the library folder by hand, or skip it: `{cli('skip', fp)}`."
+                self.slack.post(f":question: ARM needs your decision for *{name}*: {why}. The disc stays in the drive. {how}",
+                                needs_action=True)
+            else:
+                self.slack.post(f":question: ARM needs a human for *{disc.name or fp}*: {why}. The disc stays in the drive. "
+                                f"Answer with `{ident_cmd}` "
+                                f"or skip it with `{cli('skip', fp)}`.", needs_action=True)
             return "awaiting-identity"
         return self._rip_verify_stage(fp, disc, plan, name, identity)
 
@@ -671,7 +684,12 @@ class Pipeline:
                                   tmdb_id=tmdb_id, confidence="high")
         self.ledger.set_state(fp, "scanning", f"identity set by owner: {ident.title} ({ident.year})")
         self.events.emit("operator", f"identity set to {title} ({year})", fp=fp)
-        return self._plan_and_run(fp, disc, identity_override=ident)
+        return self._plan_and_run(fp, disc, identity_override=ident, force_replace=ans.get("decision") == "replace")
+
+
+def _replaceable(action, existing_file, title_index) -> bool:
+    """A question the owner can answer with "rip and replace": one existing file to compare against and a chosen disc title."""
+    return action == decision.ASK and bool(existing_file) and title_index is not None
 
 
 _BAD_NAME_CHARS = set('/\\')   # path separators only; ':' etc. are real title characters (TMDb 'Mission: Impossible'), dropped from the folder by canonical_folder

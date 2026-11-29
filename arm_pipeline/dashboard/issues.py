@@ -103,8 +103,16 @@ def rule_identity(c):
                 _action("skip", "Skip", r.fingerprint, confirm=True)]
         if any(o.fingerprint != r.fingerprint and o.label and o.label == r.label for o in c.records):
             acts.append(_action("dismiss", "Dismiss", r.fingerprint, confirm=True))
+        heading = "Needs identification"
+        pl = _plan(r)
+        if pl.get("action") == "ask":              # the movie is known; the question is what to do with the library
+            heading = "Needs your decision"
+            if pl.get("existing") and pl.get("title_index") is not None:
+                acts.insert(0, _action("replace_anyway", "Rip and replace", r.fingerprint, confirm=(
+                    "Rip this disc and replace the existing file? You will still be asked to approve before anything is swapped.")))
+                detail += f" Existing file: {pl.get('target_folder')}/{pl.get('existing')}."
         sev = "critical" if c.now - since > IDENTITY_CRITICAL_S else "warning"
-        out.append(_issue(f"identity-{r.fingerprint}", sev, f"Needs identification: {_name(r)}", detail,
+        out.append(_issue(f"identity-{r.fingerprint}", sev, f"{heading}: {_name(r)}", detail,
                           r.fingerprint, since, acts))
     return out
 

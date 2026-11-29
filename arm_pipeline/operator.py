@@ -163,7 +163,7 @@ def _whole_number(v, what):
         raise ValueError(what)
 
 
-def identify(cfg, led, fp, title, year, tmdb_id=None) -> dict:
+def identify(cfg, led, fp, title, year, tmdb_id=None, decision=None) -> dict:
     rec, bad = _check(led, fp)
     if bad:
         return bad
@@ -180,6 +180,8 @@ def identify(cfg, led, fp, title, year, tmdb_id=None) -> dict:
     if not 1888 <= y <= time.gmtime().tm_year + 1:
         return _res(False, _YEAR_MSG)
     data = {"title": t, "year": y}
+    if decision == "replace":
+        data["decision"] = "replace"
     if tmdb_id is not None and tmdb_id != "":
         try:
             tid = _whole_number(tmdb_id, "tmdb_id must be a positive integer")
@@ -281,6 +283,22 @@ def place_again(cfg, led, fp) -> dict:
     except ValueError as e:
         return _res(False, str(e))
     return _res(True, "placing again within a few seconds; the staged file and the existing file are re-checked first")
+
+
+def replace_anyway(cfg, led, fp) -> dict:
+    """Answer the ripper's "should I replace this file?" question with yes. The rip runs and the swap still waits for approval."""
+    rec, bad = _check(led, fp)
+    if bad:
+        return bad
+    plan = (rec.plan or {}) if rec is not None else {}
+    if rec is None or rec.state != "awaiting_identity" or plan.get("action") != "ask" \
+            or not plan.get("existing") or plan.get("title_index") is None:
+        return _res(False, "rip and replace only applies to a disc waiting on whether to replace an existing file")
+    ident = plan.get("identity") or {}
+    res = identify(cfg, led, fp, ident.get("title"), ident.get("year"), decision="replace")
+    if not res["ok"]:
+        return res
+    return _res(True, "will rip now; nothing is swapped until you approve (keep the disc in the drive)")
 
 
 def skip(cfg, led, fp, eject_fn=None, drive_mod=None) -> dict:

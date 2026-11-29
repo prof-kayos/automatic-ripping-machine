@@ -161,6 +161,18 @@ class IssueTests(DashCase):
             ids = {a["id"] for a in by_id(self.run_issues(), "failed-" + fp * 16)["actions"]}
             self.assertNotIn("accept_verify", ids, fp)
 
+    def test_replace_question_offers_rip_and_replace(self):
+        plan = {"action": "ask", "existing": "X.mkv", "target_folder": "X (2011)", "title_index": 1,
+                "reasons": ["the existing file is 2219s longer"]}
+        self.put("a" * 16, "awaiting_identity", 10, plan=plan)
+        i = by_id(self.run_issues(), "identity-" + "a" * 16)
+        self.assertTrue(i["title"].startswith("Needs your decision"), i["title"])
+        self.assertIn("replace_anyway", [a["id"] for a in i["actions"]])
+        self.assertIn("X (2011)/X.mkv", i["detail"])
+        self.put("b" * 16, "awaiting_identity", 10, plan={"action": "ask_identity"})
+        j = by_id(self.run_issues(), "identity-" + "b" * 16)
+        self.assertNotIn("replace_anyway", [a["id"] for a in j["actions"]])
+
     def test_duplicates(self):
         self.put("a" * 16, "awaiting_identity", 300, label="My Disc")
         self.put("b" * 16, "failed", 200, label="My Disc")

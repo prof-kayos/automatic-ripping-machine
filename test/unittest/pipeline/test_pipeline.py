@@ -286,6 +286,35 @@ class PipelineE2E(PipelineBase):
         self.assertFalse(r["ok"])
         self.assertIn("kept rip is gone", r["message"])
 
+    def test_replace_question_is_answered_by_rip_and_replace_not_by_identity(self):
+        from unittest import mock
+        from arm_policy import quality
+        from arm_pipeline import operator as ops
+        old = self.movie("Test Movie (2020)", "Test Movie (2020).mkv")
+        self.make_mkv(old)
+        old_size = os.path.getsize(old)
+        self.write_scan()
+        p = self.pipe()
+        ask = quality.Verdict(quality.ASK, ["disc is better, but the existing file is 2219s longer"]) \
+            if hasattr(quality, "Verdict") else None
+        if ask is None:
+            from types import SimpleNamespace
+            ask = SimpleNamespace(action=quality.ASK, reasons=["disc is better, but the existing file is 2219s longer"])
+        with mock.patch.object(quality, "compare", return_value=ask):
+            self.assertEqual(p.handle_new_disc(), "awaiting-identity")
+            rec = self.only_fp(p)
+            self.assertIn("Rip and replace", self.slack.joined())
+            # answering the identity again only reaches the same question (the old loop)
+            self.assertTrue(ops.identify(self.cfg, p.ledger, rec.fingerprint, "Test Movie", 2020)["ok"])
+            self.assertEqual(p.resume_identity(self.only_fp(p), True), "awaiting-identity")
+            # "rip and replace" rips, then waits for approval; the library is untouched until then
+            self.assertTrue(ops.replace_anyway(self.cfg, p.ledger, rec.fingerprint)["ok"])
+            self.assertEqual(p.resume_identity(self.only_fp(p), True), "awaiting-approval")
+        self.assertEqual(self.only_fp(p).state, "awaiting_approval")
+        self.assertEqual(os.path.getsize(old), old_size)
+        self.assertTrue(os.path.exists(old + ".part"))
+        self.assertFalse(ops.replace_anyway(self.cfg, p.ledger, self.only_fp(p).fingerprint)["ok"])
+
     def test_unknown_identity_keeps_disc_and_resumes_on_answer(self):
         self.write_scan()
         p = self.pipe(tmdb=FakeTmdb(identity=None))
