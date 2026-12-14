@@ -20,6 +20,15 @@ RUNTIME_ABOVE_MIN = 45           # ... or this many longer (extended cuts)
 RUNTIME_CLEAR_GAP_MIN = 5        # a cluster must be this much closer to the runtime than the next
 
 
+def feature_floor_s(expected_runtime_min) -> int:
+    """Minimum feature length for select_main_title: TMDb runtime minus RUNTIME_BELOW_MIN, clamped to
+    [MIN_EPISODE_S, MIN_FEATURE_S]; MIN_FEATURE_S when the runtime is unknown."""
+    r = _num(expected_runtime_min)
+    if r is None:
+        return MIN_FEATURE_S
+    return int(max(MIN_EPISODE_S, min(MIN_FEATURE_S, (r - RUNTIME_BELOW_MIN) * 60)))
+
+
 @dataclass
 class Selection:
     status: str                              # ok | ambiguous | no_candidate | tv_like

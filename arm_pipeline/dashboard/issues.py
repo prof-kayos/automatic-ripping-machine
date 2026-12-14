@@ -111,6 +111,9 @@ def rule_identity(c):
                 acts.insert(0, _action("replace_anyway", "Rip and replace", r.fingerprint, confirm=(
                     "Rip this disc and replace the existing file? You will still be asked to approve before anything is swapped.")))
                 detail += f" Existing file: {pl.get('target_folder')}/{pl.get('existing')}."
+            ident = pl.get("identity")
+            if isinstance(ident, dict) and ident.get("title"):     # the owner can say which disc title is the movie
+                acts.insert(0, _action("use_title", "Choose title", r.fingerprint, needs_input="title"))
         sev = "critical" if c.now - since > IDENTITY_CRITICAL_S else "warning"
         out.append(_issue(f"identity-{r.fingerprint}", sev, f"{heading}: {_name(r)}", detail,
                           r.fingerprint, since, acts))

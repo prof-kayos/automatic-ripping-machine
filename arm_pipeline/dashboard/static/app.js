@@ -339,6 +339,7 @@ async function postAction(fp, a, extraBody) {
 }
 async function runAction(issue, a, btn) {
   if (a.needs_input === 'identify') { toggleIdentify(issue, a); return; }
+  if (a.needs_input === 'title') { toggleTitlePick(issue, a); return; }
   if (a.confirm) { if (!(await confirmModal(typeof a.confirm === 'string' ? a.confirm : a.label + '?', a.label))) return; }
   btn.disabled = true;
   await postAction(issue.fp, a);
@@ -366,7 +367,7 @@ function renderIssues(list) {
     card.append(h('p', { class: 'card-since muted since', 'data-since': String(is.since ?? ''), text: is.since ? 'since ' + relTime(nowSec(), is.since) : '' }));
     const acts = h('div', { class: 'actions' });
     for (const a of is.actions || []) {
-      const b = h('button', { type: 'button', class: 'btn' + (a.needs_input === 'identify' ? ' primary' : a.confirm ? ' danger' : ''), text: a.label });
+      const b = h('button', { type: 'button', class: 'btn' + ((a.needs_input === 'identify' || a.needs_input === 'title') ? ' primary' : a.confirm ? ' danger' : ''), text: a.label });
       b.addEventListener('click', () => runAction(is, a, b));
       acts.append(b);
     }
@@ -491,6 +492,63 @@ function buildIdentify(issue, action) {
     } catch (e) { hint.textContent = 'Could not load disc details.'; }
     if (!q.value) q.value = prettyLabel(label);
     if (q.value) search();
+  })();
+  return { el };
+}
+
+/* ---------- title pick panel (which disc title is the movie) ---------- */
+function toggleTitlePick(issue, action) {
+  const ex = st.panels.get(issue.id);
+  if (ex) { ex.el.remove(); st.panels.delete(issue.id); return; }
+  const card = [...document.querySelectorAll('.card')].find((c) => c.getAttribute('aria-labelledby') === 'is-' + cssId(issue.id));
+  const p = buildTitlePick(issue, action);
+  st.panels.set(issue.id, p);
+  if (card) card.append(p.el);
+}
+
+function titleChoiceText(t) {
+  return '#' + t.index + ' · ' + fmtMinSec(t.duration_s) + ' · ' + fmtGb(t.size_gb) + ' GB · ' + (t.chapters ?? '–') + ' ch.' + (t.video ? ' · ' + t.video : '');
+}
+
+function buildTitlePick(issue, action) {
+  const fp = issue.fp;
+  const name = 'tp-' + cssId(issue.id);
+  const S = { index: null };
+  const hint = h('p', { class: 'hint', text: 'Loading the disc titles…' });
+  const list = h('div', { role: 'radiogroup', 'aria-label': 'Disc titles' });
+  const status = h('p', { class: 'hint', role: 'status' });
+  const rep = h('input', { type: 'checkbox', id: name + '-replace' });
+  const use = h('button', { type: 'button', class: 'btn primary', text: 'Use', disabled: true });
+  const cancel = h('button', { type: 'button', class: 'btn', text: 'Close' });
+  const el = h('div', { class: 'ident', role: 'group', 'aria-label': 'Choose the disc title' },
+    hint, list,
+    h('div', {}, rep, h('label', { for: rep.id, text: ' Replace the existing file even if it looks equal' })),
+    h('p', { class: 'hint', text: 'A replacement still waits for your approval before anything is swapped.' }),
+    status, h('div', { class: 'actions' }, use, cancel));
+
+  cancel.addEventListener('click', () => { el.remove(); st.panels.delete(issue.id); });
+  use.addEventListener('click', async () => {
+    if (S.index == null) return;
+    use.disabled = true;
+    const r = await postAction(fp, action, { title_index: Number(S.index), replace: rep.checked });
+    if (r.ok) { el.remove(); st.panels.delete(issue.id); return; }
+    status.textContent = 'Not accepted: ' + r.message;
+    use.disabled = false;
+  });
+
+  (async () => {
+    try {
+      const d = await api('GET', '/api/jobs/' + encodeURIComponent(fp));
+      const titles = d.scan && Array.isArray(d.scan.titles) ? d.scan.titles : [];
+      if (!titles.length) { hint.textContent = 'No title list available.'; return; }
+      hint.textContent = 'Pick the title to rip:';
+      for (const t of titles) {
+        const id = name + '-' + cssId(t.index);
+        const radio = h('input', { type: 'radio', name, id, value: String(t.index) });
+        radio.addEventListener('change', () => { if (radio.checked) { S.index = t.index; use.disabled = false; } });
+        list.append(h('div', {}, radio, h('label', { for: id, class: 'num', text: ' ' + titleChoiceText(t) })));
+      }
+    } catch (e) { hint.textContent = 'Could not load disc details.'; }
   })();
   return { el };
 }

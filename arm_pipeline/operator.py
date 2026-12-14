@@ -163,6 +163,34 @@ def _whole_number(v, what):
         raise ValueError(what)
 
 
+def _write_answer(cfg, kind, fp, data: dict) -> dict:
+    """Write state/<kind>/<fp>.json atomically (tmp + fsync + rename), never through a symlink."""
+    tmp = None
+    try:
+        d = _state_subdir(cfg, kind)
+        target = os.path.join(d, fp + ".json")
+        if os.path.islink(target):
+            return _res(False, "refusing to overwrite a symlink in the identify directory")
+        if os.path.lexists(target) and not os.path.isfile(target):
+            return _res(False, "an unexpected non-file exists where the answer must be written")
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+        tmp = None
+    except OSError as e:
+        return _res(False, f"could not record the answer: {e.strerror or 'file error'}")
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return _res(True, "answer recorded")
+
+
 def identify(cfg, led, fp, title, year, tmdb_id=None, decision=None) -> dict:
     rec, bad = _check(led, fp)
     if bad:
@@ -190,29 +218,9 @@ def identify(cfg, led, fp, title, year, tmdb_id=None, decision=None) -> dict:
         if tid <= 0 or tid > 2 ** 53:
             return _res(False, "tmdb_id must be a positive integer")
         data["tmdb_id"] = tid
-    tmp = None
-    try:
-        d = _state_subdir(cfg, "identify")
-        target = os.path.join(d, fp + ".json")
-        if os.path.islink(target):
-            return _res(False, "refusing to overwrite a symlink in the identify directory")
-        if os.path.lexists(target) and not os.path.isfile(target):
-            return _res(False, "an unexpected non-file exists where the answer must be written")
-        fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".json")
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, target)
-        tmp = None
-    except OSError as e:
-        return _res(False, f"could not record the answer: {e.strerror or 'file error'}")
-    finally:
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+    res = _write_answer(cfg, "identify", fp, data)
+    if not res["ok"]:
+        return res
     return _res(True, f"identified as {t} ({y})", title=t, year=y)
 
 
@@ -299,6 +307,47 @@ def replace_anyway(cfg, led, fp) -> dict:
     if not res["ok"]:
         return res
     return _res(True, "will rip now; nothing is swapped until you approve (keep the disc in the drive)")
+
+
+def use_title(cfg, led, fp, title_index, replace=False) -> dict:
+    """Answer "which disc title is the movie?" for a disc whose identity is known. Writes the same identify answer file
+    as identify(): the plan's identity plus title_index. replace=True also asks to replace an existing file that looks
+    equal; the swap still waits for approval."""
+    rec, bad = _check(led, fp)
+    if bad:
+        return bad
+    if rec is None or rec.state != "awaiting_identity":
+        return _res(False, "use_title only applies to a disc waiting for an answer (awaiting_identity)")
+    plan = rec.plan if isinstance(rec.plan, dict) else {}
+    ident = plan.get("identity")
+    if not isinstance(ident, dict) or not isinstance(ident.get("title"), str) \
+            or not isinstance(ident.get("year"), int) or isinstance(ident.get("year"), bool):
+        return _res(False, "the stored plan is missing a valid identity (title as str + year as int)")
+    if isinstance(title_index, bool) or not isinstance(title_index, int):
+        return _res(False, "title_index must be an integer")
+    try:
+        from arm_policy.makemkv_scan import parse_scan
+        with open(os.path.join(cfg.state_path, "scans", fp + ".txt"), encoding="utf-8", errors="replace") as fh:
+            scan = parse_scan(fh.read())
+    except Exception:                                    # noqa: BLE001 - missing/unreadable scan is a clean refusal
+        return _res(False, "the stored disc scan is missing or unreadable; use Retry to scan the disc again")
+    if not any(t.index == title_index for t in scan.titles):
+        return _res(False, f"title {title_index} is not on this disc")
+    data = {"title": ident["title"], "year": ident["year"]}
+    for k in ("tmdb_id", "runtime_min", "original_language"):
+        v = ident.get(k)
+        if v is not None:
+            data[k] = v
+    data["title_index"] = title_index
+    if replace is True:
+        data["decision"] = "replace"
+    res = _write_answer(cfg, "identify", fp, data)
+    if not res["ok"]:
+        return res
+    msg = f"title {title_index} chosen; keep the disc in the drive"
+    if replace is True:
+        msg += "; it will replace the existing file after your approval"
+    return _res(True, msg, title_index=title_index)
 
 
 def skip(cfg, led, fp, eject_fn=None, drive_mod=None) -> dict:

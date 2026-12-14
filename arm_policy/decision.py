@@ -38,9 +38,12 @@ class Plan:
     foreign: bool = False
 
 
-def decide(scan, identity: Identity | None, library: dict, auto_replace: bool = False) -> Plan:
+def decide(scan, identity: Identity | None, library: dict, auto_replace: bool = False,
+           forced_title_index: int | None = None) -> Plan:
     """library: {folder_name: [(filename, Quality), ...]} -- the files in each existing folder.
-    A file whose quality could not be probed must be passed as an empty ``quality.Quality()`` (-> ask)."""
+    A file whose quality could not be probed must be passed as an empty ``quality.Quality()`` (-> ask).
+    forced_title_index: the disc title the owner chose; it replaces title selection, nothing else (identity, library
+    match and quality comparison still apply)."""
     if identity is None or identity.confidence != "high" or not isinstance(identity.title, str) \
             or not identity.title.strip():
         return Plan(ASK_IDENTITY, ["movie identity unknown or low confidence"])
@@ -52,19 +55,29 @@ def decide(scan, identity: Identity | None, library: dict, auto_replace: bool = 
         return Plan(ASK_IDENTITY, ["title has no usable characters for a folder name"])
     library = library or {}
 
-    sel = title_select.select_main_title(scan.titles, expected_runtime_min=identity.runtime_min)
-    plan = Plan(SKIP, warnings=list(sel.warnings))
-    if sel.status == "tv_like":
-        plan.reasons.append("episodic/TV-style disc: " + sel.reason)
-        return plan
-    if sel.status != "ok":
-        plan.action = ASK
-        plan.reasons.append(f"main title not determined ({sel.status}): {sel.reason}")
-        return plan
+    if forced_title_index is not None:            # the owner said which disc title is the movie: no guessing
+        t = next((x for x in scan.titles if not isinstance(forced_title_index, bool) and x.index == forced_title_index),
+                 None)
+        if t is None:
+            return Plan(ASK, [f"title {forced_title_index} chosen by owner is not on this disc"])
+        plan = Plan(SKIP, [f"title {t.index} chosen by owner"])
+        is_extended = False
+    else:
+        # a short feature (TV special) lowers the feature floor to its TMDb runtime window; films keep 60 min
+        sel = title_select.select_main_title(scan.titles, expected_runtime_min=identity.runtime_min,
+                                             min_len_s=title_select.feature_floor_s(identity.runtime_min))
+        plan = Plan(SKIP, warnings=list(sel.warnings))
+        if sel.status == "tv_like":
+            plan.reasons.append("episodic/TV-style disc: " + sel.reason)
+            return plan
+        if sel.status != "ok":
+            plan.action = ASK
+            plan.reasons.append(f"main title not determined ({sel.status}): {sel.reason}")
+            return plan
+        t, is_extended = sel.title, sel.is_extended
 
-    t = sel.title
     plan.title_index = t.index
-    plan.is_extended = sel.is_extended
+    plan.is_extended = is_extended
     plan.foreign = selection.is_foreign(identity.original_language)
     fallback = selection.needs_audio_fallback(t, identity.original_language)
     if fallback:

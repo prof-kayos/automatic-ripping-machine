@@ -472,6 +472,7 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", r"/api/tmdb/search", self.h_tmdb, True, False),
             ("POST", r"/api/jobs/" + _FP + r"/(approve|reject|retry|skip|dismiss|accept_verify|place_again|replace_anyway)", self.h_action, True, True),
             ("POST", r"/api/jobs/" + _FP + r"/identify", self.h_identify, True, True),
+            ("POST", r"/api/jobs/" + _FP + r"/use_title", self.h_use_title, True, True),
             ("POST", r"/api/drive/eject", self.h_eject, True, True),
             ("POST", r"/api/scratch/clean", self.h_scratch_clean, True, True),
         ]
@@ -701,6 +702,16 @@ class Handler(BaseHTTPRequestHandler):
         res = ops.identify(s.cfg, s.ledger, fp, body.get("title"), body.get("year"), body.get("tmdb_id"))
         self.server.audit("identify", fp, res.get("ok"), self._client_ip(),
                           text=f"identify: {res.get('message', '')}", **self._who(sid))
+        status, out = self._result(res)
+        self._json(status, out)
+
+    def h_use_title(self, g, q, body, sid):
+        fp = g[0]
+        self._fp_or_400(fp)
+        s = self.server
+        res = ops.use_title(s.cfg, s.ledger, fp, body.get("title_index"), replace=body.get("replace") is True)
+        self.server.audit("use_title", fp, res.get("ok"), self._client_ip(),
+                          text=f"use_title: {res.get('message', '')}", **self._who(sid))
         status, out = self._result(res)
         self._json(status, out)
 

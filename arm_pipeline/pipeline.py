@@ -253,16 +253,21 @@ class Pipeline:
             log.exception("library spelling check failed")
         return identity
 
-    def _plan_and_run(self, fp: str, disc, identity_override, force_replace: bool = False) -> str:
+    def _plan_and_run(self, fp: str, disc, identity_override, force_replace: bool = False, title_index: int | None = None) -> str:
         try:
             identity = self._identity(disc, identity_override)
             if identity and not identity_override:
                 identity = self._prefer_library_spelling(identity, disc)
             lib = library.build_library(self.cfg, identity.title, identity.year) if identity else {}
-            plan = decision.decide(disc, identity, lib, auto_replace=self.cfg.auto_replace)
+            plan = decision.decide(disc, identity, lib, auto_replace=self.cfg.auto_replace, forced_title_index=title_index)
             if force_replace and _replaceable(plan.action, plan.existing_file, plan.title_index):
                 # the owner answered the replace question; the swap itself still waits for their approval
                 plan.reasons.append("owner chose to rip and replace despite this")
+                plan.action, plan.needs_approval = decision.RIP_REPLACE, True
+            elif force_replace and plan.action == decision.SKIP and plan.existing_file and plan.title_index is not None:
+                # owner picked a specific title that happens to be equal to an existing file; offer rip-and-replace
+                reasons_to_join = [r for r in plan.reasons if not r.endswith("chosen by owner")]
+                plan.reasons.append("owner chose to replace despite: " + "; ".join(reasons_to_join))
                 plan.action, plan.needs_approval = decision.RIP_REPLACE, True
         except Exception as e:                                         # noqa: BLE001
             self._finish(fp, "failed", f":x: ARM failed at planning: {e}", eject=False)
@@ -272,7 +277,9 @@ class Pipeline:
                               "target_folder": plan.target_folder, "stem": plan.target_filename_stem,
                               "existing": plan.existing_file, "selection": plan.selection_string,
                               "extended": plan.is_extended, "needs_approval": plan.needs_approval,
-                              "identity": {"title": identity.title, "year": identity.year} if identity else None})
+                              "identity": {"title": identity.title, "year": identity.year,
+                                           "tmdb_id": identity.tmdb_id, "runtime_min": identity.runtime_min,
+                                           "original_language": identity.original_language} if identity else None})
         if plan.existing_file:
             try:
                 st = os.stat(os.path.join(self.cfg.movies_dir, plan.target_folder, plan.existing_file))
@@ -292,6 +299,9 @@ class Pipeline:
                 if _replaceable(plan.action, plan.existing_file, plan.title_index):
                     how = (f"Press *Rip and replace* on the dashboard (or `{cli('replace-anyway', fp)}`); it will still ask for "
                            f"approval before swapping. Or skip it: `{cli('skip', fp)}`.")
+                elif identity is not None:
+                    how = (f"Press *Choose title* on the dashboard (or `{cli('use-title', fp, 'N')}`, add `--replace` to replace an existing file even if it looks equal); "
+                           f"or sort out the library folder by hand, or skip it: `{cli('skip', fp)}`.")
                 else:
                     how = f"Sort out the library folder by hand, or skip it: `{cli('skip', fp)}`."
                 self.slack.post(f":question: ARM needs your decision for *{name}*: {why}. The disc stays in the drive. {how}",
@@ -660,6 +670,7 @@ class Pipeline:
         try:
             ans = _read_command_file(path)
             title, year = _clean_identity(ans)
+            ti = _clean_title_index(ans)
         except PipelineError as e:
             try:
                 os.remove(path)
@@ -671,20 +682,41 @@ class Pipeline:
         os.remove(path)
         text = _read(self._state_file("scans", fp, ".txt"))
         disc = makemkv_scan.parse_scan(text)
-        runtime, lang = None, None
+        if ti is not None and ti not in {t.index for t in disc.titles}:
+            self.slack.post(f":warning: ARM ignored an invalid identity answer for {fp}: title {ti} is not on this disc. "
+                            "The disc is still waiting for a valid one.", needs_action=True)
+            return None
+        # the owner's pick (use_title) carries the plan's TMDb runtime + language; a TMDb refetch refines them
+        rt = ans.get("runtime_min")
+        runtime = rt if isinstance(rt, int) and not isinstance(rt, bool) and 0 < rt < 10000 else None
+        lg = ans.get("original_language")
+        lang = lg if isinstance(lg, str) and re.fullmatch(r"[a-z]{2,3}", lg) else None
         tmdb_id = ans.get("tmdb_id") if isinstance(ans.get("tmdb_id"), int) else None
         if tmdb_id and self.tmdb.configured:          # a TMDb pick brings runtime + language (better title gating)
             try:
                 det = self.tmdb._get(f"/movie/{tmdb_id}", {}) or {}
-                runtime = det.get("runtime") or None
-                lang = det.get("original_language") or None
+                runtime = det.get("runtime") or runtime
+                lang = det.get("original_language") or lang
             except Exception:                                          # noqa: BLE001 - optional enrichment
                 log.exception("TMDb detail lookup failed for the owner's pick")
         ident = decision.Identity(title=title, year=year, runtime_min=runtime, original_language=lang,
                                   tmdb_id=tmdb_id, confidence="high")
-        self.ledger.set_state(fp, "scanning", f"identity set by owner: {ident.title} ({ident.year})")
-        self.events.emit("operator", f"identity set to {title} ({year})", fp=fp)
-        return self._plan_and_run(fp, disc, identity_override=ident, force_replace=ans.get("decision") == "replace")
+        self.ledger.set_state(fp, "scanning", f"identity set by owner: {ident.title} ({ident.year})"
+                              + (f"; title {ti} chosen by owner" if ti is not None else ""))
+        self.events.emit("operator", f"identity set to {title} ({year})"
+                         + (f"; title {ti} chosen by owner" if ti is not None else ""), fp=fp)
+        return self._plan_and_run(fp, disc, identity_override=ident, force_replace=ans.get("decision") == "replace",
+                                  title_index=ti)
+
+
+def _clean_title_index(ans: dict):
+    """The disc title the owner picked (use_title), or None when the answer does not pick one."""
+    if "title_index" not in ans:
+        return None
+    ti = ans["title_index"]
+    if isinstance(ti, bool) or not isinstance(ti, int) or ti < 0:
+        raise PipelineError("title_index must be a whole number naming a disc title", "identity")
+    return ti
 
 
 def _replaceable(action, existing_file, title_index) -> bool:
